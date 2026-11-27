@@ -126,12 +126,11 @@ impl OutputCache {
 fn get_output_commitment(tx: &Transaction<Pruned>, i: usize) -> CompressedPoint {
     match tx {
         Transaction::V1 { prefix, .. } => {
-            compute_zero_commitment(prefix.outputs[i].amount.unwrap_or_default()).compress()
+            compute_zero_commitment(prefix.outputs[i].amount.unwrap_or_default())
         }
         Transaction::V2 { prefix, proofs } => {
             let Some(proofs) = proofs else {
-                return compute_zero_commitment(prefix.outputs[i].amount.unwrap_or_default())
-                    .compress();
+                return compute_zero_commitment(prefix.outputs[i].amount.unwrap_or_default());
             };
 
             proofs.base.commitments[i]

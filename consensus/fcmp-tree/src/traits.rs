@@ -154,9 +154,9 @@ impl Child<Selene> for FcmpLeafData {
 
         let c = match self.c {
             // A clear amt, we can create a 0 commitment which we do not need to check for torsion
-            FcmpLeafAmount::Clear(amt) => cuprate_helper::crypto::compute_zero_commitment(amt)
-                .decompress()
-                .unwrap(),
+            FcmpLeafAmount::Clear(amt) => {
+                cuprate_helper::crypto::compute_zero_commitment_point(amt)
+            }
             FcmpLeafAmount::Commitment(cmt) => {
                 // A commitment to an amt, check it for torsion.
                 clear_torsion(CompressedPoint::from(cmt))

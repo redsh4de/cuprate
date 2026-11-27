@@ -45,69 +45,27 @@ pub const ZERO_COMMITMENT_DECOMPOSED_AMOUNT: [u64; 172] = [
 /// # Invariant
 /// This function assumes that the [`ZERO_COMMITMENT_DECOMPOSED_AMOUNT`]
 /// table is sorted.
-pub static ZERO_COMMITMENT_LOOKUP_TABLE: LazyLock<[CachedPoint; 172]> = LazyLock::new(|| {
-    let mut lookup_table: [CachedPoint; 172] = [CachedPoint { p: None, c: None }; 172];
+pub static ZERO_COMMITMENT_LOOKUP_TABLE: LazyLock<[CompressedEdwardsY; 172]> =
+    LazyLock::new(|| ZERO_COMMITMENT_POINT_LOOKUP_TABLE.map(|p| p.compress()));
 
+/// Runtime initialized zero commitment lookup table, decompressed.
+static ZERO_COMMITMENT_POINT_LOOKUP_TABLE: LazyLock<[EdwardsPoint; 172]> =
+    LazyLock::new(|| ZERO_COMMITMENT_LOOKUP_TABLE_H.map(|h| ED25519_BASEPOINT_POINT + h));
+
+/// Runtime initialized lookup table for the `H` component of a zero commitment.
+static ZERO_COMMITMENT_LOOKUP_TABLE_H: LazyLock<[EdwardsPoint; 172]> = LazyLock::new(|| {
     #[expect(non_snake_case)]
     let H = CompressedPoint::H.decompress().unwrap().into();
 
-    for (i, amount) in ZERO_COMMITMENT_DECOMPOSED_AMOUNT.into_iter().enumerate() {
-        let p = ED25519_BASEPOINT_POINT + H * Scalar::from(amount);
-
-        lookup_table[i] = CachedPoint {
-            p: Some(p),
-            c: Some(CompressedPoint::from(p.compress().0)),
-        };
-    }
-
-    lookup_table
-});
-
-/// Runtime initialized zero commitment lookup table for the `H` component of a commitment.
-///
-/// # Invariant
-/// This function assumes that the [`ZERO_COMMITMENT_DECOMPOSED_AMOUNT`]
-/// table is sorted.
-pub static ZERO_COMMITMENT_LOOKUP_TABLE_H: LazyLock<[EdwardsPoint; 172]> = LazyLock::new(|| {
-    let mut lookup_table: [EdwardsPoint; 172] = [ED25519_BASEPOINT_POINT; 172];
-
-    #[expect(non_snake_case)]
-    let H = CompressedPoint::H.decompress().unwrap().into();
-
-    for (i, amount) in ZERO_COMMITMENT_DECOMPOSED_AMOUNT.into_iter().enumerate() {
-        lookup_table[i] = H * Scalar::from(amount);
-    }
-
-    lookup_table
+    ZERO_COMMITMENT_DECOMPOSED_AMOUNT.map(|amount| H * Scalar::from(amount))
 });
 
 //---------------------------------------------------------------------------------------------------- Free functions
 
-/// A point type which caches its compressed and decompressed forms.
-#[derive(Clone, Copy)]
-pub struct CachedPoint {
-    c: Option<CompressedPoint>,
-    p: Option<EdwardsPoint>,
-}
-
-impl CachedPoint {
-    pub fn decompress(&self) -> Option<EdwardsPoint> {
-        self.p
-            .or_else(|| CompressedEdwardsY(self.c.unwrap().to_bytes()).decompress())
-    }
-
-    pub fn compress(&self) -> CompressedPoint {
-        self.c
-            .unwrap_or_else(|| CompressedPoint::from(self.p.unwrap().compress().0))
-    }
-}
-
-/// This function computes the zero commitment given a specific amount.
-///
-/// It will first attempt to lookup into the table of known Pre-RCT value.
-/// Compute it otherwise.
+/// Returns the lookup table index of the amount's most significant digit, and the
+/// amount without that digit. Returns [`None`] if the amount is 0.
 #[expect(clippy::cast_possible_truncation)]
-pub fn compute_zero_commitment(amount: u64) -> CachedPoint {
+fn split_most_significant_digit(amount: u64) -> Option<(usize, u64)> {
     // OPTIMIZATION: Unlike monerod which execute a linear search across its lookup
     // table (O(n)). Cuprate is making use of an arithmetic based constant time
     // version (O(1)). It has been benchmarked in both hit and miss scenarios against
@@ -117,24 +75,11 @@ pub fn compute_zero_commitment(amount: u64) -> CachedPoint {
 
     // First obtain the logarithm base 10 of the amount. and extend it back to obtain
     // the amount without its most significant digit.
-    let Some(log) = amount.checked_ilog10() else {
-        // amount = 0 so H component is 0.
-        return CachedPoint {
-            p: Some(ED25519_BASEPOINT_POINT),
-            c: Some(CompressedPoint::from(ED25519_BASEPOINT_COMPRESSED.0)),
-        };
-    };
+    let log = amount.checked_ilog10()?;
     let div = 10_u64.pow(log);
 
     // Extract the most significant digit.
     let most_significant_digit = amount / div;
-
-    // If the *rounded* version is different than the exact amount. Then
-    // there aren't only trailing zeroes behind the most significant digit.
-    // The amount is not part of the table and can calculated apart.
-    if most_significant_digit * div != amount {
-        return compute_zero_commitment_slow(amount);
-    }
 
     // Calculating the index back by progressing within the powers of 10.
     // The index of the first value in the cached amount's row.
@@ -142,44 +87,51 @@ pub fn compute_zero_commitment(amount: u64) -> CachedPoint {
     // The index of the cached amount
     let index = (most_significant_digit - 1 + row_start) as usize;
 
-    ZERO_COMMITMENT_LOOKUP_TABLE[index]
+    Some((index, amount - most_significant_digit * div))
 }
 
-fn compute_zero_commitment_slow(mut amount: u64) -> CachedPoint {
-    let mut ret = ED25519_BASEPOINT_POINT;
+/// This function computes the zero commitment given a specific amount.
+///
+/// It will first attempt to lookup into the table of known Pre-RCT value.
+/// Compute it otherwise.
+pub fn compute_zero_commitment(amount: u64) -> CompressedPoint {
+    match split_most_significant_digit(amount) {
+        // amount = 0 so H component is 0.
+        None => CompressedPoint::from(ED25519_BASEPOINT_COMPRESSED.0),
+        Some((index, 0)) => CompressedPoint::from(ZERO_COMMITMENT_LOOKUP_TABLE[index].0),
+        // The amount is not part of the table and can be calculated apart.
+        Some(_) => CompressedPoint::from(compute_zero_commitment_point(amount).compress().0),
+    }
+}
 
-    // First obtain the logarithm base 10 of the amount. and extend it back to obtain
-    // the amount without its most significant digit.
-    while let Some(log) = amount.checked_ilog10() {
-        let div = 10_u64.pow(log);
+/// This function computes the decompressed zero commitment given a specific amount.
+///
+/// It starts from the table entry of the most significant digit, then adds the `H`
+/// component of every other digit.
+pub fn compute_zero_commitment_point(amount: u64) -> EdwardsPoint {
+    let Some((index, mut amount)) = split_most_significant_digit(amount) else {
+        return ED25519_BASEPOINT_POINT;
+    };
 
-        // Extract the most significant digit.
-        let most_significant_digit = amount / div;
+    let mut commitment = ZERO_COMMITMENT_POINT_LOOKUP_TABLE[index];
 
-        // Calculating the index back by progressing within the powers of 10.
-        // The index of the first value in the cached amount's row.
-        let row_start = u64::from(log) * 9;
-        // The index of the cached amount
-        let index = usize::try_from(most_significant_digit - 1 + row_start)
-            .expect("This will not overflow");
-
-        ret += ZERO_COMMITMENT_LOOKUP_TABLE_H[index];
-        amount -= most_significant_digit * div;
+    while let Some((index, rest)) = split_most_significant_digit(amount) {
+        commitment += ZERO_COMMITMENT_LOOKUP_TABLE_H[index];
+        amount = rest;
     }
 
-    CachedPoint {
-        p: Some(ret),
-        c: None,
-    }
+    commitment
 }
 
 //---------------------------------------------------------------------------------------------------- Tests
 #[cfg(test)]
 mod test {
     use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, Scalar};
-    use monero_oxide::ed25519::CompressedPoint;
+    use monero_oxide::ed25519::{CompressedPoint, Point};
 
-    use crate::crypto::{compute_zero_commitment, ZERO_COMMITMENT_DECOMPOSED_AMOUNT};
+    use crate::crypto::{
+        compute_zero_commitment, compute_zero_commitment_point, ZERO_COMMITMENT_DECOMPOSED_AMOUNT,
+    };
 
     #[test]
     /// Compare the output of `compute_zero_commitment` for all
@@ -191,9 +143,10 @@ mod test {
             let commitment = CompressedPoint::H.decompress().unwrap().into() * Scalar::from(amount)
                 + ED25519_BASEPOINT_POINT;
             assert_eq!(
-                commitment,
+                Point::from(commitment),
                 compute_zero_commitment(amount).decompress().unwrap()
             );
+            assert_eq!(commitment, compute_zero_commitment_point(amount));
         }
     }
 }
