@@ -116,26 +116,14 @@ pub struct TreeBuilder<T: TreeStore> {
     pub writer: T::Writer,
 
     cached_branches: CachedBranches,
-    overflow: Option<Branch>,
-    layer_1_len: u64,
 }
 
 impl<T: TreeStore> TreeBuilder<T> {
     /// Create a new tree builder to extend a tree.
     pub fn new(tree_store: &T, old_root_data: CachedFcmpTreeRootData) -> Result<Self, io::Error> {
-        let writer = tree_store.writer();
-        let layer_1_len = writer.branch_len(0)?;
-        let overflow = old_root_data
-            .cached_branches
-            .layer1
-            .as_ref()
-            .map(|b| b.branch.to_bytes());
-
         Ok(Self {
-            writer,
+            writer: tree_store.writer(),
             cached_branches: old_root_data.cached_branches,
-            overflow,
-            layer_1_len,
         })
     }
 
@@ -144,20 +132,13 @@ impl<T: TreeStore> TreeBuilder<T> {
     ///
     /// Every given leaf must be allowed to be inserted into the tree. i.e. no point should be the identity.
     pub fn extend(&mut self, mut new_leaves: Vec<FcmpLeafData>) -> Result<(), io::Error> {
-        let (cached_incomplete_branch, layer_len1) = build_layer(
+        (self.cached_branches.layer1, _) = build_layer(
             &mut self.writer,
             0,
             |_, _, _| Ok(std::mem::take(&mut new_leaves)),
             self.cached_branches.layer1.clone(),
             None,
         )?;
-        self.layer_1_len = layer_len1;
-
-        self.overflow = cached_incomplete_branch
-            .as_ref()
-            .map(|b| b.branch.to_bytes());
-
-        self.cached_branches.layer1 = cached_incomplete_branch;
 
         Ok(())
     }
@@ -169,7 +150,12 @@ impl<T: TreeStore> TreeBuilder<T> {
             ..Default::default()
         };
 
-        let mut layer_len = self.layer_1_len + u64::from(self.overflow.is_some());
+        let mut overflow = self
+            .cached_branches
+            .layer1
+            .as_ref()
+            .map(|b| b.branch.to_bytes());
+        let mut layer_len = self.writer.branch_len(0)? + u64::from(overflow.is_some());
         let mut layer_idx = 0;
 
         loop {
@@ -194,11 +180,11 @@ impl<T: TreeStore> TreeBuilder<T> {
                         layer_idx,
                         child_layer,
                         cached_branch,
-                        self.overflow,
+                        overflow,
                     )?;
                     layer_len = layer_len2 + u64::from(cached_incomplete_branch.is_some());
 
-                    self.overflow = cached_incomplete_branch
+                    overflow = cached_incomplete_branch
                         .as_ref()
                         .map(|b| b.branch.to_bytes());
 
@@ -213,11 +199,11 @@ impl<T: TreeStore> TreeBuilder<T> {
                         layer_idx,
                         child_layer,
                         cached_branch,
-                        self.overflow,
+                        overflow,
                     )?;
                     layer_len = layer_len2 + u64::from(cached_incomplete_branch.is_some());
 
-                    self.overflow = cached_incomplete_branch
+                    overflow = cached_incomplete_branch
                         .as_ref()
                         .map(|b| b.branch.to_bytes());
 
