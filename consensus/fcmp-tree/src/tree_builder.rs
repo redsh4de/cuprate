@@ -131,6 +131,9 @@ impl<T: TreeStore> TreeBuilder<T> {
     /// by the [`CachedFcmpTreeRootData::next_leaf_idx_needed`] that was passed into [`TreeBuilder::new`].
     ///
     /// Every given leaf must be allowed to be inserted into the tree. i.e. no point should be the identity.
+    ///
+    /// The chunks of one call are hashed in parallel, so pass as many leaves per call as possible.
+    /// After an error, drop the builder instead of completing the tree.
     pub fn extend(&mut self, mut new_leaves: Vec<FcmpLeafData>) -> Result<(), io::Error> {
         (self.cached_branches.layer1, _) = build_layer(
             &mut self.writer,

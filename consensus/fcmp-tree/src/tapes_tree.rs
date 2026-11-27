@@ -99,6 +99,9 @@ impl TapesTreeStore {
 
     /// Revert the tree to the given chain height.
     ///
+    /// Root data cached before the pop is stale, continue from
+    /// [`CachedFcmpTreeRootData::empty`](crate::CachedFcmpTreeRootData::empty).
+    ///
     /// # Panics
     ///
     /// This will panic if the genesis block is popped.
